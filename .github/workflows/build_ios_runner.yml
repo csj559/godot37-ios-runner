@@ -1,0 +1,124 @@
+name: Build Godot 3.7-dev1 iOS ARM64 Runner
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-runner:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Godot 3.7-dev1 macOS Editor and Export Templates
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/godot_dl
+          curl -fL -o /tmp/godot_dl/godot_osx.zip \
+            "https://github.com/godotengine/godot-builds/releases/download/3.7-dev1/Godot_v3.7-dev1_osx.universal.zip"
+          unzip -q /tmp/godot_dl/godot_osx.zip -d /tmp/godot_dl/editor
+          chmod +x /tmp/godot_dl/editor/Godot.app/Contents/MacOS/Godot
+
+          curl -fL -o /tmp/godot_dl/templates.tpz \
+            "https://github.com/godotengine/godot-builds/releases/download/3.7-dev1/Godot_v3.7-dev1_export_templates.tpz"
+          unzip -q /tmp/godot_dl/templates.tpz -d /tmp/godot_dl/tpl_raw
+
+          TPL_VER="$(tr -d '\r\n' < /tmp/godot_dl/tpl_raw/templates/version.txt)"
+          echo "Detected template version: '$TPL_VER'"
+          TPL_DIR="$HOME/Library/Application Support/Godot/templates/$TPL_VER"
+          mkdir -p "$TPL_DIR"
+          cp -R /tmp/godot_dl/tpl_raw/templates/* "$TPL_DIR/"
+          ls -lh "$TPL_DIR/iphone.zip"
+
+      - name: Export Xcode project via Godot CLI
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          # Godot on macOS writes the complete .xcodeproj first, then attempts signed archive (which is expected to fail without a cert).
+          /tmp/godot_dl/editor/Godot.app/Contents/MacOS/Godot --no-window --path "$PWD" --export "iOS" "$PWD/build/Brotato.ipa" || true
+          ls -la build/
+          test -f build/Brotato.xcodeproj/project.pbxproj
+          ls -la build/Brotato/
+
+      - name: Configure Info.plist for iPhone 14 Pro landscape & Files sharing
+        run: |
+          set -euo pipefail
+          PLIST="$(find build/Brotato -maxdepth 1 -name '*Info.plist' | head -n 1)"
+          echo "Patching plist: $PLIST"
+          test -f "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeRight" "$PLIST"
+
+          for key_val in \
+            "UIRequiresFullScreen:bool:true" \
+            "UIStatusBarHidden:bool:true" \
+            "UIViewControllerBasedStatusBarAppearance:bool:false" \
+            "UIFileSharingEnabled:bool:true" \
+            "LSSupportsOpeningDocumentsInPlace:bool:true" \
+            "CADisableMinimumFrameDurationOnPhone:bool:true"; do
+            KEY="${key_val%%:*}"
+            REST="${key_val#*:}"
+            TYPE="${REST%%:*}"
+            VAL="${REST#*:}"
+            /usr/libexec/PlistBuddy -c "Delete :$KEY" "$PLIST" || true
+            /usr/libexec/PlistBuddy -c "Add :$KEY $TYPE $VAL" "$PLIST"
+          done
+          cat "$PLIST"
+
+      - name: Compile Release ARM64 Brotato.app (unsigned for sideloading)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project build/Brotato.xcodeproj \
+            -scheme Brotato \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            ENABLE_BITCODE=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            SYMROOT="$PWD/xcode_out" \
+            build
+
+          APP_DIR="xcode_out/Release-iphoneos/Brotato.app"
+          test -f "$APP_DIR/Brotato"
+          file "$APP_DIR/Brotato"
+          ls -lh "$APP_DIR"
+
+      - name: Package clean runner bundle (without dummy PCK)
+        run: |
+          set -euo pipefail
+          mkdir -p runner_dist
+          cp -R xcode_out/Release-iphoneos/Brotato.app runner_dist/Brotato.app
+          rm -f runner_dist/Brotato.app/Brotato.pck
+          (cd runner_dist && zip -r -y ../Brotato_Godot37_iOS_Runner.zip Brotato.app)
+          ls -lh Brotato_Godot37_iOS_Runner.zip
+
+      - name: Upload runner artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: brotato-godot37-ios-runner
+          path: Brotato_Godot37_iOS_Runner.zip
+          retention-days: 7
+
+      - name: Publish runner to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete v1.0-runner --yes --cleanup-tag || true
+          gh release create v1.0-runner Brotato_Godot37_iOS_Runner.zip \
+            --title "Godot 3.7-dev1 iOS ARM64 Runner" \
+            --notes "Unsigned open-source Godot 3.7-dev1 iOS ARM64 runner bundle."
