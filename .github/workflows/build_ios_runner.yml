@@ -44,6 +44,7 @@ jobs:
           /tmp/godot_dl/editor/Godot.app/Contents/MacOS/Godot --no-window --path "$PWD" --export "iOS" "$PWD/build/Brotato.ipa" || true
           ls -la build/
           test -f build/Brotato.xcodeproj/project.pbxproj
+          plutil -lint build/Brotato.xcodeproj/project.pbxproj
           ls -la build/Brotato/
 
       - name: Configure Info.plist for iPhone 14 Pro landscape & Files sharing
