@@ -25,7 +25,7 @@ pointing/emulate_mouse_from_touch=true
 
 [rendering]
 
-quality/driver/fallback_to_gles2=true
+quality/driver/fallback_to_gles2=false
 vram_compression/import_etc2=true
 vram_compression/import_etc=false
-vram_compression/import_pvrtc=false
+vram_compression/import_pvrtc=true
